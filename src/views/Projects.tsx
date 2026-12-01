@@ -564,7 +564,19 @@ function GenerateProjectModal({
         headers: { Authorization: `Bearer ${session.access_token}` },
       });
       if (fnError) {
-        setError('Gemini could not generate a project. Check the connection and try again.');
+        const ctx = fnError as { context?: unknown };
+        let serverMessage: string | null = null;
+        if (ctx?.context) {
+          try {
+            const parsed = typeof ctx.context === 'string' ? JSON.parse(ctx.context) : ctx.context;
+            if (parsed && typeof (parsed as { error?: unknown }).error === 'string') {
+              serverMessage = (parsed as { error: string }).error;
+            }
+          } catch {
+            serverMessage = null;
+          }
+        }
+        setError(serverMessage ?? 'Gemini could not generate a project. Check the connection and try again.');
         return;
       }
       const newId = (data as { project?: { id?: string } } | null)?.project?.id;

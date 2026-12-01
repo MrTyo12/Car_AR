@@ -5,9 +5,24 @@ const allowedOrigins = new Set([
   'http://localhost:5173',
 ]);
 
+const originAllowed = (origin: string | null) => {
+  if (!origin) return true;
+  if (allowedOrigins.has(origin)) return true;
+  try {
+    const host = new URL(origin).hostname;
+    return host === 'bolt.new' || host.endsWith('.bolt.new') ||
+      host === 'bolt.host' || host.endsWith('.bolt.host') ||
+      host === 'webcontainer-api.io' || host.endsWith('.webcontainer-api.io');
+  } catch {
+    return false;
+  }
+};
+
+const fallbackOrigin = 'https://automotive-diy-proje-8ay4.bolt.host';
+
 const corsHeaders = (origin: string | null) => ({
-  'Access-Control-Allow-Origin': origin && allowedOrigins.has(origin) ? origin : allowedOrigins.values().next().value!,
-  'Access-Control-Allow-Headers': 'authorization, apikey, content-type, x-client-info',
+  'Access-Control-Allow-Origin': origin && originAllowed(origin) ? origin : fallbackOrigin,
+  'Access-Control-Allow-Headers': 'authorization, apikey, content-type, x-client-info, x-supabase-api-version',
   'Access-Control-Allow-Methods': 'POST, OPTIONS',
   'Content-Type': 'application/json',
   'Cache-Control': 'no-store',
@@ -29,6 +44,13 @@ async function hash(value: string): Promise<string> {
   return [...new Uint8Array(digest)].map((v) => v.toString(16).padStart(2, '0')).join('');
 }
 
+const geminiErrorMessage = (data: Record<string, unknown> | undefined): string => {
+  const err = data?.error as { message?: unknown } | undefined;
+  if (err && typeof err.message === 'string' && err.message) return err.message;
+  if (typeof data?.message === 'string' && data.message) return data.message;
+  return 'Unknown Gemini error';
+};
+
 Deno.serve(async (req: Request) => {
   const origin = req.headers.get('Origin');
 
@@ -36,7 +58,7 @@ Deno.serve(async (req: Request) => {
     return new Response(null, { status: 204, headers: corsHeaders(origin) });
   }
 
-  if (origin && !allowedOrigins.has(origin)) {
+  if (origin && !originAllowed(origin)) {
     return reply(origin, 403, { error: 'Origin denied' });
   }
 
@@ -46,7 +68,10 @@ Deno.serve(async (req: Request) => {
 
   try {
     const apiKey = Deno.env.get('GEMINI_API_KEY') ?? Deno.env.get('Gemniapikey');
-    if (!apiKey) return reply(origin, 503, { error: 'Gemini service unavailable' });
+    if (!apiKey) {
+      console.error('ar-gemini: no GEMINI_API_KEY or Gemniapikey secret configured');
+      return reply(origin, 503, { error: 'GEMINI_API_KEY secret is not configured on this project' });
+    }
 
     const bearer = /^Bearer ([A-Za-z0-9._-]{1,8192})$/.exec(req.headers.get('Authorization') ?? '')?.[1];
     if (!bearer) return reply(origin, 401, { error: 'Authorization required' });
@@ -102,7 +127,8 @@ Deno.serve(async (req: Request) => {
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok || typeof data?.name !== 'string') {
-        return reply(origin, 502, { error: 'Live token unavailable' });
+        console.error(`ar-gemini live-token: HTTP ${res.status}`, data);
+        return reply(origin, 502, { error: `Gemini live-token failed (HTTP ${res.status}): ${geminiErrorMessage(data)}` });
       }
       return reply(origin, 200, {
         token: data.name,
@@ -130,7 +156,10 @@ Deno.serve(async (req: Request) => {
         }),
       });
       const data = await res.json().catch(() => ({}));
-      if (!res.ok) return reply(origin, 502, { error: 'Gemini request failed' });
+      if (!res.ok) {
+        console.error(`ar-gemini ask: HTTP ${res.status}`, data);
+        return reply(origin, 502, { error: `Gemini request failed (HTTP ${res.status}): ${geminiErrorMessage(data)}` });
+      }
       const answer =
         (typeof data?.output_text === 'string' && data.output_text) ||
         (Array.isArray(data?.steps)
@@ -199,7 +228,10 @@ Deno.serve(async (req: Request) => {
         }),
       });
       const data = await res.json().catch(() => ({}));
-      if (!res.ok) return reply(origin, 502, { error: 'Gemini request failed' });
+      if (!res.ok) {
+        console.error(`ar-gemini generate-project: HTTP ${res.status}`, data);
+        return reply(origin, 502, { error: `Gemini request failed (HTTP ${res.status}): ${geminiErrorMessage(data)}` });
+      }
 
       let planText: string | undefined = data?.output_text;
       if (!planText && Array.isArray(data?.steps)) {

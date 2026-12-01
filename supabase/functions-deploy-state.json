@@ -1,6 +1,10 @@
 {
   "projectId": "72547631",
   "functions": {
+    "ar-gemini": {
+      "hasChanged": false,
+      "hash": "d584554f94c91d70763495d2a12a240f5d02ce53420d3fb53c8c2435e1ed5e6d"
+    },
     "ar-session": {
       "hasChanged": false,
       "hash": "a6aeeab9d4b59eb94631ec21d2a154a1aa5b2f7c3bcc03a38a224c6f7406a7f2"
@@ -8,10 +12,6 @@
     "charger-api": {
       "hasChanged": false,
       "hash": "1edc0366a98c8b9fa2fa411124f77b1b23bde2a880164e27b0f47d6ac50c1807"
-    },
-    "ar-gemini": {
-      "hasChanged": false,
-      "hash": "d0ac41985a6829579e1a6c10f695d9ad14b2604e26890b854865f14f05bb1e1b"
     }
   }
 }
