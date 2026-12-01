@@ -31,6 +31,27 @@ const statusColors: Record<string, string> = {
 
 const categories: string[] = ['Performance', 'Maintenance', 'Electrical', 'Suspension', 'Brakes', 'Exterior', 'Interior'];
 
+async function readFunctionError(error: unknown): Promise<string | null> {
+  const context = (error as { context?: unknown } | null)?.context;
+  if (!context) return null;
+
+  try {
+    if (context instanceof Response) {
+      const payload = await context.clone().json() as { error?: unknown };
+      return typeof payload.error === 'string' ? payload.error : null;
+    }
+
+    if (typeof context === 'string') {
+      const payload = JSON.parse(context) as { error?: unknown };
+      return typeof payload.error === 'string' ? payload.error : null;
+    }
+  } catch {
+    return null;
+  }
+
+  return null;
+}
+
 export function Projects() {
   const [projects, setProjects] = useState<ProjectWithSteps[]>([]);
   const [loading, setLoading] = useState(true);
@@ -564,19 +585,8 @@ function GenerateProjectModal({
         headers: { Authorization: `Bearer ${session.access_token}` },
       });
       if (fnError) {
-        const ctx = fnError as { context?: unknown };
-        let serverMessage: string | null = null;
-        if (ctx?.context) {
-          try {
-            const parsed = typeof ctx.context === 'string' ? JSON.parse(ctx.context) : ctx.context;
-            if (parsed && typeof (parsed as { error?: unknown }).error === 'string') {
-              serverMessage = (parsed as { error: string }).error;
-            }
-          } catch {
-            serverMessage = null;
-          }
-        }
-        setError(serverMessage ?? 'Gemini could not generate a project. Check the connection and try again.');
+        const serverMessage = await readFunctionError(fnError);
+        setError(serverMessage ?? fnError.message ?? 'Gemini could not generate a project. Check the connection and try again.');
         return;
       }
       const newId = (data as { project?: { id?: string } } | null)?.project?.id;

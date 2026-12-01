@@ -128,7 +128,7 @@ Deno.serve(async (req: Request) => {
       const data = await res.json().catch(() => ({}));
       if (!res.ok || typeof data?.name !== 'string') {
         console.error(`ar-gemini live-token: HTTP ${res.status}`, data);
-        return reply(origin, 502, { error: `Gemini live-token failed (HTTP ${res.status}): ${geminiErrorMessage(data)}` });
+        return reply(origin, res.status, { error: `Gemini live-token failed (HTTP ${res.status}): ${geminiErrorMessage(data)}` });
       }
       return reply(origin, 200, {
         token: data.name,
@@ -158,7 +158,7 @@ Deno.serve(async (req: Request) => {
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         console.error(`ar-gemini ask: HTTP ${res.status}`, data);
-        return reply(origin, 502, { error: `Gemini request failed (HTTP ${res.status}): ${geminiErrorMessage(data)}` });
+        return reply(origin, res.status, { error: `Gemini request failed (HTTP ${res.status}): ${geminiErrorMessage(data)}` });
       }
       const answer =
         (typeof data?.output_text === 'string' && data.output_text) ||
@@ -230,7 +230,7 @@ Deno.serve(async (req: Request) => {
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         console.error(`ar-gemini generate-project: HTTP ${res.status}`, data);
-        return reply(origin, 502, { error: `Gemini request failed (HTTP ${res.status}): ${geminiErrorMessage(data)}` });
+        return reply(origin, res.status, { error: `Gemini request failed (HTTP ${res.status}): ${geminiErrorMessage(data)}` });
       }
 
       let planText: string | undefined = data?.output_text;
