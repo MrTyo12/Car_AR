@@ -16,6 +16,7 @@ import {
   Car,
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
+import { useGarage } from '@/lib/garage';
 import type {
   VehicleProfile,
   MaintenanceLog,
@@ -37,7 +38,7 @@ const statusColors: Record<string, string> = {
 };
 
 export function Dashboard() {
-  const [vehicle, setVehicle] = useState<VehicleProfile | null>(null);
+  const { selected: vehicle, loading: garageLoading, refresh: refreshGarage } = useGarage();
   const [logs, setLogs] = useState<MaintenanceLog[]>([]);
   const [upgrades, setUpgrades] = useState<ActiveUpgrade[]>([]);
   const [upcoming, setUpcoming] = useState<UpcomingService[]>([]);
@@ -47,22 +48,31 @@ export function Dashboard() {
   const [addUpgrade, setAddUpgrade] = useState(false);
 
   const loadData = useCallback(async () => {
-    const [v, l, u, us] = await Promise.all([
-      supabase.from('vehicle_profile').select('*').maybeSingle(),
-      supabase.from('maintenance_logs').select('*').order('log_date', { ascending: false }),
+    if (!vehicle) {
+      setLogs([]);
+      setLoading(false);
+      return;
+    }
+    const [l, u, us] = await Promise.all([
+      supabase
+        .from('maintenance_logs')
+        .select('*')
+        .eq('vehicle_id', vehicle.id)
+        .order('log_date', { ascending: false }),
       supabase.from('active_upgrades').select('*').order('created_at', { ascending: false }),
       supabase.from('upcoming_services').select('*').order('due_mileage', { ascending: true }),
     ]);
-    setVehicle(v.data);
+    setLogs(l.data ?? []);
     setLogs(l.data ?? []);
     setUpgrades(u.data ?? []);
     setUpcoming(us.data ?? []);
     setLoading(false);
-  }, []);
+  }, [vehicle?.id]);
 
   useEffect(() => {
-    loadData();
-  }, [loadData]);
+    setLoading(garageLoading);
+    if (!garageLoading) loadData();
+  }, [garageLoading, loadData]);
 
   if (loading) {
     return (
@@ -76,6 +86,17 @@ export function Dashboard() {
     (u) => u.status === 'In Progress' || u.status === 'Planned'
   );
   const pendingServices = upcoming.filter((s) => !s.completed);
+
+  if (!vehicle) {
+    return (
+      <div className="card flex flex-col items-center justify-center py-16 text-center animate-fade-in">
+        <Car size={48} className="mb-3 text-carbon-600" />
+        <p className="text-carbon-400">
+          No vehicle selected. Pick one in the Garage to see its specs, logs, and services here.
+        </p>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-6 animate-fade-in">
@@ -247,10 +268,13 @@ export function Dashboard() {
           open={editVehicle}
           onClose={() => setEditVehicle(false)}
           vehicle={vehicle}
-          onSaved={loadData}
+          onSaved={async () => {
+            await refreshGarage();
+            loadData();
+          }}
         />
       )}
-      <AddLogModal open={addLog} onClose={() => setAddLog(false)} onSaved={loadData} />
+      <AddLogModal open={addLog} onClose={() => setAddLog(false)} onSaved={loadData} vehicleId={vehicle.id} />
       <AddUpgradeModal open={addUpgrade} onClose={() => setAddUpgrade(false)} onSaved={loadData} />
     </div>
   );
@@ -386,7 +410,7 @@ function EditVehicleModal({
   }, [vehicle]);
 
   const save = async () => {
-    await supabase.from('vehicle_profile').update({
+    await supabase.from('vehicles').update({
       mileage: form.mileage,
       vin: form.vin,
       color: form.color,
@@ -432,7 +456,7 @@ function EditVehicleModal({
   );
 }
 
-function AddLogModal({ open, onClose, onSaved }: { open: boolean; onClose: () => void; onSaved: () => void }) {
+function AddLogModal({ open, onClose, onSaved, vehicleId }: { open: boolean; onClose: () => void; onSaved: () => void; vehicleId: string }) {
   const [form, setForm] = useState({
     log_date: new Date().toISOString().split('T')[0],
     mileage: 0,
@@ -442,7 +466,7 @@ function AddLogModal({ open, onClose, onSaved }: { open: boolean; onClose: () =>
   });
 
   const save = async () => {
-    await supabase.from('maintenance_logs').insert(form);
+    await supabase.from('maintenance_logs').insert({ ...form, vehicle_id: vehicleId });
     setForm({ log_date: new Date().toISOString().split('T')[0], mileage: 0, service_type: 'Oil Change', description: '', cost: 0 });
     onSaved();
     onClose();

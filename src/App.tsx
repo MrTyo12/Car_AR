@@ -1,17 +1,20 @@
 import { useState } from 'react';
 import { Gauge, Wrench, Package, Video, Car, LogOut } from 'lucide-react';
 import { AuthProvider, useAuth } from '@/lib/auth';
+import { GarageProvider } from '@/lib/garage';
 import { WorkspaceGate, WorkspaceBadge } from '@/components/WorkspaceGate';
 import { ARReturn } from '@/components/ARReturn';
 import { Dashboard } from '@/views/Dashboard';
+import { Garage } from '@/views/Garage';
 import { Projects } from '@/views/Projects';
 import { PartsTools } from '@/views/PartsTools';
 import { Media } from '@/views/Media';
 
-type Tab = 'dashboard' | 'projects' | 'parts' | 'media';
+type Tab = 'dashboard' | 'garage' | 'projects' | 'parts' | 'media';
 
 const tabs: { id: Tab; label: string; icon: React.ReactNode }[] = [
   { id: 'dashboard', label: 'Dashboard', icon: <Gauge size={18} /> },
+  { id: 'garage', label: 'Garage', icon: <Car size={18} /> },
   { id: 'projects', label: 'Projects', icon: <Wrench size={18} /> },
   { id: 'parts', label: 'Parts & Tools', icon: <Package size={18} /> },
   { id: 'media', label: 'Tutorials', icon: <Video size={18} /> },
@@ -99,6 +102,7 @@ function AppContent() {
       {/* Main Content */}
       <main className="mx-auto max-w-7xl px-4 py-6 sm:px-6 sm:py-8 pb-24 md:pb-8">
         {active === 'dashboard' && <Dashboard />}
+        {active === 'garage' && <Garage />}
         {active === 'projects' && <Projects />}
         {active === 'parts' && <PartsTools />}
         {active === 'media' && <Media />}
@@ -131,7 +135,9 @@ export default function App() {
   return (
     <AuthProvider>
       <WorkspaceGate>
-        <AppContent />
+        <GarageProvider>
+          <AppContent />
+        </GarageProvider>
       </WorkspaceGate>
     </AuthProvider>
   );

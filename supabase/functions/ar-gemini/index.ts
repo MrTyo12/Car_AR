@@ -171,8 +171,15 @@ Deno.serve(async (req: Request) => {
       return reply(origin, 415, { error: 'JSON required' });
     }
     const raw = await req.text();
-    if (raw.length > 16384) return reply(origin, 413, { error: 'Request too large' });
-    const body = JSON.parse(raw);
+    // /locate-target carries a base64 image; allow up to 2 MB for that route only
+    const bodyLimit = path === '/locate-target' ? 2 * 1024 * 1024 : 16384;
+    if (raw.length > bodyLimit) return reply(origin, 413, { error: 'Request too large' });
+    let body: Record<string, unknown>;
+    try {
+      body = JSON.parse(raw);
+    } catch {
+      return reply(origin, 400, { error: 'Invalid JSON' });
+    }
 
     if (path === '/live-token') {
       const now = Date.now();
@@ -218,11 +225,136 @@ Deno.serve(async (req: Request) => {
       return reply(origin, 200, { answer, model });
     }
 
+    if (path === '/locate-target') {
+      const imageBase64 = typeof body.image_base64 === 'string' ? body.image_base64.trim() : '';
+      const mimeType = typeof body.mime_type === 'string' && /^image\/(jpeg|png|webp|heic|heif)$/.test(body.mime_type)
+        ? body.mime_type
+        : 'image/jpeg';
+      const context = typeof body.context === 'string' ? body.context.slice(0, 2000) : '';
+      const targetHint = typeof body.target_hint === 'string' ? body.target_hint.slice(0, 500) : '';
+      if (!imageBase64 || imageBase64.length < 100) {
+        return reply(origin, 400, { error: 'image_base64 is required' });
+      }
+      if (!/^[A-Za-z0-9+/=\r\n_-]+$/.test(imageBase64)) {
+        return reply(origin, 400, { error: 'image_base64 must be base64-encoded image data' });
+      }
+
+      const normalizedImage = imageBase64.includes('-') || imageBase64.includes('_')
+        ? imageBase64.replace(/-/g, '+').replace(/_/g, '/')
+        : imageBase64;
+
+      const schema = {
+        type: 'object',
+        properties: {
+          summary: { type: 'string' },
+          targets: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                label: { type: 'string' },
+                kind: { type: 'string', enum: ['bolt', 'part', 'jack_point', 'hazard'] },
+                box_2d: {
+                  type: 'array',
+                  items: { type: 'integer', minimum: 0, maximum: 1000 },
+                  minItems: 4,
+                  maxItems: 4,
+                },
+              },
+              required: ['label', 'kind', 'box_2d'],
+            },
+          },
+          safety_warnings: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                severity: { type: 'string', enum: ['critical', 'warning', 'caution'] },
+                message: { type: 'string' },
+                requires_confirmation: { type: 'boolean' },
+              },
+              required: ['severity', 'message', 'requires_confirmation'],
+            },
+          },
+        },
+        required: ['summary', 'targets', 'safety_warnings'],
+      };
+
+      const prompt = [
+        'You are an automotive AR safety and repair inspector looking at a live camera frame from a mechanic\'s headset.',
+        targetHint ? `The mechanic is looking for: ${targetHint}.` : 'Identify the fasteners, parts, and jack points relevant to the task at hand.',
+        context ? `Current repair context: ${context}` : '',
+        'Detect bolts, fasteners, components, and jack points relevant to the active repair step and point them out with tight bounding boxes.',
+        'ALWAYS inspect the frame for visible safety hazards, including but not limited to: a tire still on the ground or vehicle not resting on jack stands before lug-nut or under-vehicle work, missing wheel chocks, hot components (exhaust, engine), and a battery still connected during electrical work.',
+        'Any critical hazard must be listed with severity "critical" and requires_confirmation set to true so the mechanic must acknowledge it before continuing.',
+        'Return box_2d as [ymin, xmin, ymax, xmax] integers normalized 0-1000 with a top-left origin.',
+      ].filter(Boolean).join(' ');
+
+      const result = await callInteraction(apiKey, {
+        store: false,
+        input: [
+          { type: 'image', data: normalizedImage, mime_type: mimeType },
+          { type: 'text', text: prompt },
+        ],
+        response_format: { type: 'text', mime_type: 'application/json', schema },
+      });
+      const { response: res, data, model } = result;
+      if (!res.ok) {
+        console.error(`ar-gemini locate-target: HTTP ${res.status} model ${model}`, data);
+        return reply(origin, res.status, { error: `Gemini request failed (HTTP ${res.status}): ${geminiErrorMessage(data)}` });
+      }
+
+      const visionText = interactionText(data);
+      if (!visionText) return reply(origin, 502, { error: 'Empty response' });
+
+      let vision: {
+        summary?: string;
+        targets?: { label?: string; kind?: string; box_2d?: number[] }[];
+        safety_warnings?: { severity?: string; message?: string; requires_confirmation?: boolean }[];
+      };
+      try {
+        vision = JSON.parse(visionText);
+      } catch {
+        return reply(origin, 502, { error: 'Unparseable vision response' });
+      }
+      if (!Array.isArray(vision.targets) || !Array.isArray(vision.safety_warnings)) {
+        return reply(origin, 502, { error: 'Incomplete vision response' });
+      }
+
+      const validKinds = new Set(['bolt', 'part', 'jack_point', 'hazard']);
+      const targets = vision.targets
+        .filter((t) => t && typeof t.label === 'string' && Array.isArray(t.box_2d) && t.box_2d.length === 4)
+        .map((t) => ({
+          label: (t.label ?? '').slice(0, 200),
+          kind: validKinds.has(t.kind ?? '') ? t.kind : 'part',
+          box_2d: (t.box_2d ?? []).map((n) => Math.min(1000, Math.max(0, Math.round(n)))) as [number, number, number, number],
+        }));
+
+      const validSeverities = new Set(['critical', 'warning', 'caution']);
+      const safetyWarnings = vision.safety_warnings
+        .filter((w) => w && typeof w.message === 'string' && w.message)
+        .map((w) => ({
+          severity: validSeverities.has(w.severity ?? '') ? w.severity : 'caution',
+          message: (w.message ?? '').slice(0, 500),
+          requires_confirmation: w.severity === 'critical' ? true : Boolean(w.requires_confirmation),
+        }));
+
+      return reply(origin, 200, {
+        summary: typeof vision.summary === 'string' ? vision.summary.slice(0, 1000) : '',
+        targets,
+        safety_warnings: safetyWarnings,
+        model,
+      });
+    }
+
     if (path === '/generate-project') {
       const vehicle = typeof body.vehicle === 'string' ? body.vehicle.trim() : '';
       const goal = typeof body.goal === 'string' ? body.goal.trim() : '';
       const notes = typeof body.notes === 'string' ? body.notes.slice(0, 2000) : '';
       const save = body.save === true;
+      const vehicleId = typeof body.vehicle_id === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(body.vehicle_id)
+        ? body.vehicle_id
+        : null;
       if (!vehicle || !goal) return reply(origin, 400, { error: 'vehicle and goal are required' });
 
       const schema = {
@@ -286,6 +418,15 @@ Deno.serve(async (req: Request) => {
 
       if (!save) return reply(origin, 200, { project: plan, saved: false, model });
 
+      if (vehicleId) {
+        const { data: vehicleRow } = await db
+          .from('vehicles')
+          .select('id')
+          .eq('id', vehicleId)
+          .maybeSingle();
+        if (!vehicleRow) return reply(origin, 400, { error: 'Unknown vehicle_id' });
+      }
+
       const { data: created, error: pErr } = await db
         .from('projects')
         .insert({
@@ -295,6 +436,7 @@ Deno.serve(async (req: Request) => {
           est_hours: Math.min(40, Math.max(0.25, plan.est_hours ?? 1)),
           description: goal,
           status: 'Not Started',
+          ...(vehicleId ? { vehicle_id: vehicleId } : {}),
         })
         .select()
         .single();

@@ -203,19 +203,26 @@ Deno.serve(async (req: Request) => {
     if (req.method !== 'GET') return reply(405, { error: 'Read only' });
 
     if (path === '/api/projects') {
+      const { data: active, error: aErr } = await db
+        .from('projects')
+        .select('id')
+        .eq('is_active', true)
+        .maybeSingle();
+      if (aErr) return reply(503, { error: 'Projects unavailable' });
+
       const { data, error } = await db
         .from('projects')
-        .select('id,title,category,difficulty,est_hours,status')
+        .select('id,title,category,difficulty,est_hours,status,vehicle_id,is_active,vehicle:vehicles(id,year,make,model,trim,engine)')
         .order('created_at', { ascending: false });
       return error
         ? reply(503, { error: 'Projects unavailable' })
-        : reply(200, { projects: data, count: data?.length ?? 0 });
+        : reply(200, { active_project_id: active?.id ?? null, projects: data, count: data?.length ?? 0 });
     }
 
     const match = /^\/api\/projects\/([0-9a-f-]{36}|headers|ac-recharge|ac)\/steps$/i.exec(path);
     if (!match) return reply(404, { error: 'Route unavailable' });
 
-    let query = db.from('projects').select('id,title,category,difficulty,est_hours,status');
+    let query = db.from('projects').select('id,title,category,difficulty,est_hours,status,vehicle_id,is_active,vehicle:vehicles(id,year,make,model,trim,engine)');
     if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(match[1])) {
       query = query.eq('id', match[1]);
     } else if (match[1] === 'headers') {
@@ -241,7 +248,15 @@ Deno.serve(async (req: Request) => {
     const completed = all.filter((s: { completed: boolean }) => s.completed).length;
 
     return reply(200, {
-      project,
+      project: {
+        ...project,
+        is_active: project.is_active,
+        vehicle_id: project.vehicle_id,
+        vehicle: project.vehicle,
+      },
+      is_active: project.is_active,
+      vehicle_id: project.vehicle_id,
+      vehicle: project.vehicle,
       steps: all.map((s: Record<string, unknown>, i: number) => ({ ...s, step_number: i + 1 })),
       summary: {
         total_steps: all.length,

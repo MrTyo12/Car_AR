@@ -17,11 +17,12 @@ import {
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import { useAuth } from '@/lib/auth';
+import { useGarage } from '@/lib/garage';
 import type { Project, ProjectStep, ProjectWithSteps } from '@/types';
 import { Modal } from '@/components/Modal';
 import { DifficultyMeter } from '@/components/DifficultyMeter';
 import { ProgressBar } from '@/components/ProgressBar';
-import { Sparkles, Loader2 } from 'lucide-react';
+import { Sparkles, Loader2, ScanEye } from 'lucide-react';
 
 const statusColors: Record<string, string> = {
   'Not Started': 'bg-carbon-700 text-carbon-200 border-carbon-600',
@@ -53,11 +54,17 @@ async function readFunctionError(error: unknown): Promise<string | null> {
 }
 
 export function Projects() {
+  const { selected, vehicles } = useGarage();
   const [projects, setProjects] = useState<ProjectWithSteps[]>([]);
   const [loading, setLoading] = useState(true);
   const [expanded, setExpanded] = useState<string | null>(null);
   const [addOpen, setAddOpen] = useState(false);
   const [generateOpen, setGenerateOpen] = useState(false);
+  const [vehicleFilter, setVehicleFilter] = useState<string | null>(selected?.id ?? null);
+
+  useEffect(() => {
+    setVehicleFilter(selected?.id ?? null);
+  }, [selected?.id]);
 
   const loadData = useCallback(async () => {
     const { data: projs } = await supabase.from('projects').select('*').order('created_at', { ascending: false });
@@ -103,6 +110,22 @@ export function Projects() {
     loadData();
   };
 
+  const toggleActiveXR = async (project: ProjectWithSteps) => {
+    if (project.is_active) {
+      await supabase.from('projects').update({ is_active: false }).eq('id', project.id);
+    } else {
+      // clear any other active project first, then set this one
+      await supabase.from('projects').update({ is_active: false }).eq('is_active', true);
+      const { error } = await supabase.from('projects').update({ is_active: true }).eq('id', project.id);
+      if (error) {
+        // race with another client activating: retry once
+        await supabase.from('projects').update({ is_active: false }).eq('is_active', true);
+        await supabase.from('projects').update({ is_active: true }).eq('id', project.id);
+      }
+    }
+    loadData();
+  };
+
   const deleteProject = async (id: string) => {
     await supabase.from('projects').delete().eq('id', id);
     loadData();
@@ -116,6 +139,10 @@ export function Projects() {
     );
   }
 
+  const visibleProjects = vehicleFilter
+    ? projects.filter((p) => p.vehicle_id === vehicleFilter)
+    : projects;
+
   return (
     <div className="space-y-6 animate-fade-in">
       <div className="flex items-center justify-between">
@@ -128,6 +155,19 @@ export function Projects() {
           </p>
         </div>
         <div className="flex items-center gap-3">
+          <select
+            className="input w-auto"
+            value={vehicleFilter ?? ''}
+            onChange={(e) => setVehicleFilter(e.target.value || null)}
+            aria-label="Filter projects by vehicle"
+          >
+            <option value="">All Vehicles</option>
+            {vehicles.map((v) => (
+              <option key={v.id} value={v.id}>
+                {v.year} {v.make} {v.model}
+              </option>
+            ))}
+          </select>
           <button onClick={() => setGenerateOpen(true)} className="btn-secondary">
             <Sparkles size={16} /> Generate with Gemini
           </button>
@@ -137,14 +177,14 @@ export function Projects() {
         </div>
       </div>
 
-      {projects.length === 0 ? (
+      {visibleProjects.length === 0 ? (
         <div className="card flex flex-col items-center justify-center py-16 text-center">
           <Wrench size={48} className="mb-3 text-carbon-600" />
           <p className="text-carbon-400">No projects yet. Create your first DIY project to get started.</p>
         </div>
       ) : (
         <div className="space-y-4">
-          {projects.map((project) => (
+          {visibleProjects.map((project) => (
             <ProjectCard
               key={project.id}
               project={project}
@@ -153,12 +193,13 @@ export function Projects() {
               onStepToggle={toggleStep}
               onDelete={() => deleteProject(project.id)}
               onStepChanged={loadData}
+              onToggleActive={() => toggleActiveXR(project)}
             />
           ))}
         </div>
       )}
 
-      <AddProjectModal open={addOpen} onClose={() => setAddOpen(false)} onSaved={loadData} />
+      <AddProjectModal open={addOpen} onClose={() => setAddOpen(false)} onSaved={loadData} vehicleId={selected?.id ?? null} />
       <GenerateProjectModal
         open={generateOpen}
         onClose={() => setGenerateOpen(false)}
@@ -166,6 +207,7 @@ export function Projects() {
           loadData();
           setExpanded(newId);
         }}
+        vehicle={selected}
       />
     </div>
   );
@@ -178,6 +220,7 @@ function ProjectCard({
   onStepToggle,
   onDelete,
   onStepChanged,
+  onToggleActive,
 }: {
   project: ProjectWithSteps;
   expanded: boolean;
@@ -185,6 +228,7 @@ function ProjectCard({
   onStepToggle: (step: ProjectStep) => void;
   onDelete: () => void;
   onStepChanged: () => void;
+  onToggleActive: () => void;
 }) {
   const completedSteps = project.steps.filter((s) => s.completed).length;
   const totalSteps = project.steps.length;
@@ -210,6 +254,20 @@ function ProjectCard({
                 {project.status}
               </span>
               <span className="badge bg-carbon-800 text-carbon-300 border border-carbon-700">{project.category}</span>
+              <button
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onToggleActive();
+                }}
+                className={`badge border transition-all ${
+                  project.is_active
+                    ? 'bg-emerald-950 text-emerald-300 border-emerald-700/60 shadow-sm shadow-emerald-950/50'
+                    : 'bg-carbon-900 text-carbon-400 border-carbon-700 hover:border-emerald-700/60 hover:text-emerald-300'
+                }`}
+                title={project.is_active ? 'This project is active in the AR headset' : 'Set this project as the active XR session project'}
+              >
+                <ScanEye size={12} /> {project.is_active ? 'Active in XR' : 'Set Active in XR'}
+              </button>
             </div>
             {project.description && (
               <p className="mt-1.5 text-sm text-carbon-400">{project.description}</p>
@@ -491,7 +549,7 @@ function AddStepRow({ projectId, order, onAdded }: { projectId: string; order: n
   );
 }
 
-function AddProjectModal({ open, onClose, onSaved }: { open: boolean; onClose: () => void; onSaved: () => void }) {
+function AddProjectModal({ open, onClose, onSaved, vehicleId }: { open: boolean; onClose: () => void; onSaved: () => void; vehicleId: string | null }) {
   const [form, setForm] = useState({
     title: '',
     category: 'Performance',
@@ -505,7 +563,7 @@ function AddProjectModal({ open, onClose, onSaved }: { open: boolean; onClose: (
 
   const save = async () => {
     if (!form.title.trim()) return;
-    await supabase.from('projects').insert(form);
+    await supabase.from('projects').insert({ ...form, vehicle_id: vehicleId });
     setForm({ title: '', category: 'Performance', difficulty: 5, est_hours: 4, parts_cost: 0, shop_labor_cost: 0, status: 'Not Started', description: '' });
     onSaved();
     onClose();
@@ -565,15 +623,22 @@ function GenerateProjectModal({
   open,
   onClose,
   onSaved,
+  vehicle,
 }: {
   open: boolean;
   onClose: () => void;
   onSaved: (newProjectId: string) => void;
+  vehicle: { id: string; year: number; make: string; model: string; trim: string; engine: string } | null;
 }) {
   const { session } = useAuth();
-  const [form, setForm] = useState({ vehicle: '2020 Charger Scat Pack Widebody', goal: '', notes: '' });
+  const vehicleLabel = vehicle ? `${vehicle.year} ${vehicle.make} ${vehicle.model} ${vehicle.trim}` : '';
+  const [form, setForm] = useState({ vehicle: vehicleLabel, goal: '', notes: '' });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (open) setForm({ vehicle: vehicleLabel, goal: '', notes: '' });
+  }, [open, vehicleLabel]);
 
   const generate = async () => {
     if (busy || !form.goal.trim() || !session) return;
@@ -581,7 +646,13 @@ function GenerateProjectModal({
     setError(null);
     try {
       const { data, error: fnError } = await supabase.functions.invoke('ar-gemini/generate-project', {
-        body: { vehicle: form.vehicle, goal: form.goal, notes: form.notes, save: true },
+        body: {
+          vehicle: form.vehicle,
+          goal: form.goal,
+          notes: form.notes,
+          save: true,
+          ...(vehicle ? { vehicle_id: vehicle.id } : {}),
+        },
         headers: { Authorization: `Bearer ${session.access_token}` },
       });
       if (fnError) {
@@ -594,7 +665,7 @@ function GenerateProjectModal({
         setError('Generation succeeded but the project could not be saved.');
         return;
       }
-      setForm({ vehicle: form.vehicle, goal: '', notes: '' });
+      setForm({ vehicle: vehicleLabel, goal: '', notes: '' });
       onSaved(newId);
       onClose();
     } catch {

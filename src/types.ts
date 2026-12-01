@@ -12,6 +12,27 @@ export interface VehicleProfile {
   vin: string;
   color: string;
   purchase_date: string;
+  is_default: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface Vehicle {
+  id: string;
+  year: number;
+  make: string;
+  model: string;
+  trim: string;
+  engine: string;
+  transmission: string;
+  horsepower: number;
+  torque_lbft: number;
+  mileage: number;
+  vin: string | null;
+  color: string | null;
+  purchase_date: string | null;
+  is_default: boolean;
+  created_at: string;
   updated_at: string;
 }
 
@@ -22,6 +43,7 @@ export interface MaintenanceLog {
   service_type: string;
   description: string;
   cost: number;
+  vehicle_id: string | null;
   created_at: string;
 }
 
@@ -56,6 +78,8 @@ export interface Project {
   shop_labor_cost: number;
   status: string;
   description: string;
+  vehicle_id: string | null;
+  is_active: boolean;
   created_at: string;
 }
 
