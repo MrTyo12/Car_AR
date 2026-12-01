@@ -32,6 +32,64 @@ const reply = (origin: string | null, status: number, value: unknown) =>
   new Response(JSON.stringify(value), { status, headers: corsHeaders(origin) });
 
 const GEMINI_BASE = 'https://generativelanguage.googleapis.com/v1beta';
+const INTERACTION_MODELS = ['gemini-4-hydrogen', 'gemini-4-argon', 'gemini-3.5-flash-lite'];
+
+type GeminiInteractionResult = {
+  response: Response;
+  data: Record<string, unknown>;
+  model: string;
+};
+
+const wait = (milliseconds: number) => new Promise((resolve) => setTimeout(resolve, milliseconds));
+
+async function callInteraction(
+  apiKey: string,
+  payload: Record<string, unknown>,
+): Promise<GeminiInteractionResult> {
+  for (let index = 0; index < INTERACTION_MODELS.length; index += 1) {
+    const model = INTERACTION_MODELS[index];
+    const response = await fetch(`${GEMINI_BASE}/interactions`, {
+      method: 'POST',
+      headers: { 'x-goog-api-key': apiKey, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...payload, model }),
+    });
+    const raw = await response.json().catch(() => ({}));
+    const data = raw && typeof raw === 'object' && !Array.isArray(raw)
+      ? raw as Record<string, unknown>
+      : {};
+
+    if (response.ok || (response.status !== 503 && response.status !== 429) || index === INTERACTION_MODELS.length - 1) {
+      return { response, data, model };
+    }
+
+    await wait(500);
+  }
+
+  throw new Error('No Gemini interaction model was attempted');
+}
+
+const textFromValue = (value: unknown): string => {
+  if (typeof value === 'string') return value;
+  if (Array.isArray(value)) return value.map(textFromValue).join('');
+  if (!value || typeof value !== 'object') return '';
+
+  const record = value as Record<string, unknown>;
+  for (const key of ['text', 'output_text', 'content', 'parts', 'output']) {
+    const text = textFromValue(record[key]);
+    if (text) return text;
+  }
+  return '';
+};
+
+const interactionText = (data: Record<string, unknown>): string => {
+  const direct = textFromValue(data.output_text);
+  if (direct) return direct;
+
+  const steps = Array.isArray(data.steps)
+    ? data.steps.filter((step) => step && typeof step === 'object' && (step as Record<string, unknown>).type === 'model_output')
+    : [];
+  return textFromValue(steps) || textFromValue(data.outputs) || textFromValue(data.output);
+};
 
 const SYSTEM_INSTRUCTION =
   'You are an AR-HUD mechanic assistant for a 2020 Dodge Charger Scat Pack Widebody. ' +
@@ -145,40 +203,19 @@ Deno.serve(async (req: Request) => {
       if (question.length < 1 || question.length > 1000) {
         return reply(origin, 400, { error: 'question must be 1-1000 characters' });
       }
-      const res = await fetch(`${GEMINI_BASE}/interactions`, {
-        method: 'POST',
-        headers: { 'x-goog-api-key': apiKey, 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          model: 'gemini-4-hydrogen',
-          store: false,
-          system_instruction: SYSTEM_INSTRUCTION,
-          input: context ? `${context}\n\nQuestion: ${question}` : question,
-        }),
+      const result = await callInteraction(apiKey, {
+        store: false,
+        system_instruction: SYSTEM_INSTRUCTION,
+        input: context ? `${context}\n\nQuestion: ${question}` : question,
       });
-      const data = await res.json().catch(() => ({}));
+      const { response: res, data, model } = result;
       if (!res.ok) {
-        console.error(`ar-gemini ask: HTTP ${res.status}`, data);
+        console.error(`ar-gemini ask: HTTP ${res.status} model ${model}`, data);
         return reply(origin, res.status, { error: `Gemini request failed (HTTP ${res.status}): ${geminiErrorMessage(data)}` });
       }
-      const answer =
-        (typeof data?.output_text === 'string' && data.output_text) ||
-        (Array.isArray(data?.steps)
-          ? data.steps
-              .filter((s: { type?: string }) => s?.type === 'model_output')
-              .flatMap((s: { text?: unknown; parts?: { text?: string }[] }) =>
-                typeof s?.text === 'string'
-                  ? [s.text]
-                  : Array.isArray(s?.parts)
-                    ? s.parts.map((p) => (typeof p?.text === 'string' ? p.text : '')).filter(Boolean)
-                    : []
-              )
-              .join('')
-          : '') ||
-        (Array.isArray(data?.outputs)
-          ? data.outputs.map((o: { text?: string }) => (typeof o?.text === 'string' ? o.text : '')).join('')
-          : '');
+      const answer = interactionText(data);
       if (!answer) return reply(origin, 502, { error: 'Empty response' });
-      return reply(origin, 200, { answer, model: 'gemini-4-hydrogen' });
+      return reply(origin, 200, { answer, model });
     }
 
     if (path === '/generate-project') {
@@ -214,35 +251,21 @@ Deno.serve(async (req: Request) => {
         required: ['title', 'category', 'difficulty', 'est_hours', 'steps'],
       };
 
-      const res = await fetch(`${GEMINI_BASE}/interactions`, {
-        method: 'POST',
-        headers: { 'x-goog-api-key': apiKey, 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          model: 'gemini-4-hydrogen',
-          store: false,
-          system_instruction:
-            SYSTEM_INSTRUCTION +
-            ' Generate a realistic DIY project plan. Start with safety preparation steps. Append " (verify OEM spec)" to every torque spec.',
-          input: `Vehicle: ${vehicle}\nGoal: ${goal}${notes ? `\nNotes: ${notes}` : ''}`,
-          response_format: { type: 'text', mime_type: 'application/json', schema },
-        }),
+      const result = await callInteraction(apiKey, {
+        store: false,
+        system_instruction:
+          SYSTEM_INSTRUCTION +
+          ' Generate a realistic DIY project plan. Start with safety preparation steps. Append " (verify OEM spec)" to every torque spec.',
+        input: `Vehicle: ${vehicle}\nGoal: ${goal}${notes ? `\nNotes: ${notes}` : ''}`,
+        response_format: { type: 'text', mime_type: 'application/json', schema },
       });
-      const data = await res.json().catch(() => ({}));
+      const { response: res, data, model } = result;
       if (!res.ok) {
-        console.error(`ar-gemini generate-project: HTTP ${res.status}`, data);
+        console.error(`ar-gemini generate-project: HTTP ${res.status} model ${model}`, data);
         return reply(origin, res.status, { error: `Gemini request failed (HTTP ${res.status}): ${geminiErrorMessage(data)}` });
       }
 
-      let planText: string | undefined = data?.output_text;
-      if (!planText && Array.isArray(data?.steps)) {
-        planText = data.steps
-          .filter((s: { type?: string }) => s?.type === 'model_output')
-          .map((s: { text?: string }) => s?.text ?? '')
-          .join('');
-      }
-      if (!planText && Array.isArray(data?.outputs)) {
-        planText = data.outputs.map((o: { text?: string }) => o?.text ?? '').join('');
-      }
+      const planText = interactionText(data);
       if (!planText) return reply(origin, 502, { error: 'Empty response' });
 
       let plan: {
@@ -261,7 +284,7 @@ Deno.serve(async (req: Request) => {
         return reply(origin, 502, { error: 'Incomplete plan' });
       }
 
-      if (!save) return reply(origin, 200, { project: plan, saved: false });
+      if (!save) return reply(origin, 200, { project: plan, saved: false, model });
 
       const { data: created, error: pErr } = await db
         .from('projects')
@@ -292,7 +315,7 @@ Deno.serve(async (req: Request) => {
         .select();
       if (sErr) return reply(origin, 503, { error: 'Step save unavailable' });
 
-      return reply(origin, 200, { project: { ...created, steps: createdSteps ?? [] }, saved: true });
+      return reply(origin, 200, { project: { ...created, steps: createdSteps ?? [] }, saved: true, model });
     }
 
     return reply(origin, 404, { error: 'Route unavailable' });
