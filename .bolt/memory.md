@@ -21,16 +21,18 @@
 ## Decisions, constraints & rationale
 
 - Backend: Supabase (auth, persistent storage, Edge Functions).
-- Edge Function `ar-gemini` exposes `generate-project` route; invoked via `supabase.functions.invoke('ar-gemini/generate-project', ...)`.
+- Edge Function `ar-gemini` exposes `generate-project` and `ask` routes; invoked via `supabase.functions.invoke('ar-gemini/generate-project', ...)`.
 - Gemini API key read from Supabase secret `GEMINI_API_KEY`; a misspelled `Gemniapikey` secret is retained only as a fallback safety net.
 - CORS allowlist for `ar-gemini`: production `https://automotive-diy-proje-8ay4.bolt.host`, `http://localhost:5173`, and Bolt preview origins `*.webcontainer-api.io`, `*.bolt.new`, `*.bolt.host`.
 - Allowed headers: `authorization, apikey, content-type, x-client-info, x-supabase-api-version`.
 - Error handling contract: on Gemini HTTP non-2xx or missing key, log full response server-side and return sanitized `{ error: "..." }` with real HTTP status; never include the API key.
 - Client reads error JSON from failed invoke's `error.context` and displays the exact server message; generic fallback only when no message is present.
-- Rationale: prior generic "Gemini could not generate a project" message hid the real cause (CORS, key, model name); explicit surfacing enables direct diagnosis.
+- Automatic model fallback (added): `/ask` and `/generate-project` try models in order `['gemini-4-hydrogen', 'gemini-4-argon', 'gemini-3.5-flash-lite']`; on HTTP 503 or 429, wait 500 ms then try next model. Successful response includes `model` field identifying which model produced it.
+- Response parsing broadened to handle differing text shapes across fallback models (fixes "Empty response" when fallback model uses a different output format).
+- Rationale: `gemini-4-hydrogen` intermittently returns 503 under load; fallback chain prevents generation failures. Prior generic error messages hid root causes; explicit surfacing enables direct diagnosis.
 
 ## Open questions & assumptions
 
-- Gemini model `gemini-4-hydrogen` may not be valid on the user's API key — awaiting end-to-end confirmation from user.
-- End-to-end Gemini generation path not yet verified by assistant (requires user credentials); fixes verified via preflight and secret list only.
+- End-to-end Gemini generation path verified: Hydrogen returned 503, `gemini-3.5-flash-lite` successfully generated the project plan.
 - Assumes Supabase project + `ar-gemini` function are the only server-side components for AI generation.
+- `gemini-4-argon` not yet exercised in fallback; path is implemented but unverified.
