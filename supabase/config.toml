@@ -5,3 +5,6 @@ verify_jwt = true
 # on read/revoke itself. Exchange uses a single-use PKCE-bound authorization code.
 [functions.ar-session]
 verify_jwt = false
+
+[functions.ar-gemini]
+verify_jwt = false

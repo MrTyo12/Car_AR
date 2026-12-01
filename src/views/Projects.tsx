@@ -16,10 +16,12 @@ import {
   X,
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
+import { useAuth } from '@/lib/auth';
 import type { Project, ProjectStep, ProjectWithSteps } from '@/types';
 import { Modal } from '@/components/Modal';
 import { DifficultyMeter } from '@/components/DifficultyMeter';
 import { ProgressBar } from '@/components/ProgressBar';
+import { Sparkles, Loader2 } from 'lucide-react';
 
 const statusColors: Record<string, string> = {
   'Not Started': 'bg-carbon-700 text-carbon-200 border-carbon-600',
@@ -34,6 +36,7 @@ export function Projects() {
   const [loading, setLoading] = useState(true);
   const [expanded, setExpanded] = useState<string | null>(null);
   const [addOpen, setAddOpen] = useState(false);
+  const [generateOpen, setGenerateOpen] = useState(false);
 
   const loadData = useCallback(async () => {
     const { data: projs } = await supabase.from('projects').select('*').order('created_at', { ascending: false });
@@ -103,9 +106,14 @@ export function Projects() {
             Track repairs and modifications with step-by-step procedures, torque specs, and cost analysis.
           </p>
         </div>
-        <button onClick={() => setAddOpen(true)} className="btn-primary">
-          <Plus size={16} /> New Project
-        </button>
+        <div className="flex items-center gap-3">
+          <button onClick={() => setGenerateOpen(true)} className="btn-secondary">
+            <Sparkles size={16} /> Generate with Gemini
+          </button>
+          <button onClick={() => setAddOpen(true)} className="btn-primary">
+            <Plus size={16} /> New Project
+          </button>
+        </div>
       </div>
 
       {projects.length === 0 ? (
@@ -130,6 +138,14 @@ export function Projects() {
       )}
 
       <AddProjectModal open={addOpen} onClose={() => setAddOpen(false)} onSaved={loadData} />
+      <GenerateProjectModal
+        open={generateOpen}
+        onClose={() => setGenerateOpen(false)}
+        onSaved={(newId) => {
+          loadData();
+          setExpanded(newId);
+        }}
+      />
     </div>
   );
 }
@@ -518,6 +534,94 @@ function AddProjectModal({ open, onClose, onSaved }: { open: boolean; onClose: (
         <div className="flex justify-end gap-3 pt-2">
           <button onClick={onClose} className="btn-ghost">Cancel</button>
           <button onClick={save} className="btn-primary">Create Project</button>
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
+function GenerateProjectModal({
+  open,
+  onClose,
+  onSaved,
+}: {
+  open: boolean;
+  onClose: () => void;
+  onSaved: (newProjectId: string) => void;
+}) {
+  const { session } = useAuth();
+  const [form, setForm] = useState({ vehicle: '2020 Charger Scat Pack Widebody', goal: '', notes: '' });
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const generate = async () => {
+    if (busy || !form.goal.trim() || !session) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const { data, error: fnError } = await supabase.functions.invoke('ar-gemini/generate-project', {
+        body: { vehicle: form.vehicle, goal: form.goal, notes: form.notes, save: true },
+        headers: { Authorization: `Bearer ${session.access_token}` },
+      });
+      if (fnError) {
+        setError('Gemini could not generate a project. Check the connection and try again.');
+        return;
+      }
+      const newId = (data as { project?: { id?: string } } | null)?.project?.id;
+      if (typeof newId !== 'string') {
+        setError('Generation succeeded but the project could not be saved.');
+        return;
+      }
+      setForm({ vehicle: form.vehicle, goal: '', notes: '' });
+      onSaved(newId);
+      onClose();
+    } catch {
+      setError('Gemini service unavailable. Try again later.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Modal open={open} onClose={onClose} title="Generate Project with Gemini" size="md">
+      <div className="space-y-4">
+        <div>
+          <label className="label">Vehicle</label>
+          <input
+            className="input"
+            value={form.vehicle}
+            onChange={(e) => setForm({ ...form, vehicle: e.target.value })}
+            placeholder="e.g. 2020 Charger Scat Pack Widebody"
+            autoFocus
+          />
+        </div>
+        <div>
+          <label className="label">Repair or Modification Goal</label>
+          <textarea
+            className="input min-h-[70px]"
+            value={form.goal}
+            onChange={(e) => setForm({ ...form, goal: e.target.value })}
+            placeholder="e.g. Install lowering springs"
+          />
+        </div>
+        <div>
+          <label className="label">Optional Notes</label>
+          <textarea
+            className="input min-h-[50px]"
+            value={form.notes}
+            onChange={(e) => setForm({ ...form, notes: e.target.value })}
+            placeholder="Parts you already have, constraints, preferences..."
+          />
+        </div>
+        {error && (
+          <p role="alert" className="text-sm text-scat-400">{error}</p>
+        )}
+        <div className="flex justify-end gap-3 pt-2">
+          <button onClick={onClose} className="btn-ghost" disabled={busy}>Cancel</button>
+          <button onClick={generate} className="btn-primary" disabled={busy || !form.goal.trim()}>
+            {busy ? <Loader2 size={16} className="animate-spin" /> : <Sparkles size={16} />}
+            {busy ? 'Generating...' : 'Generate & Save'}
+          </button>
         </div>
       </div>
     </Modal>

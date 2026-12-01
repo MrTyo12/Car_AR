@@ -1,0 +1,270 @@
+import { createClient } from "npm:@supabase/supabase-js@2.57.4";
+
+const allowedOrigins = new Set([
+  'https://automotive-diy-proje-8ay4.bolt.host',
+  'http://localhost:5173',
+]);
+
+const corsHeaders = (origin: string | null) => ({
+  'Access-Control-Allow-Origin': origin && allowedOrigins.has(origin) ? origin : allowedOrigins.values().next().value!,
+  'Access-Control-Allow-Headers': 'authorization, apikey, content-type, x-client-info',
+  'Access-Control-Allow-Methods': 'POST, OPTIONS',
+  'Content-Type': 'application/json',
+  'Cache-Control': 'no-store',
+});
+
+const reply = (origin: string | null, status: number, value: unknown) =>
+  new Response(JSON.stringify(value), { status, headers: corsHeaders(origin) });
+
+const GEMINI_BASE = 'https://generativelanguage.googleapis.com/v1beta';
+
+const SYSTEM_INSTRUCTION =
+  'You are an AR-HUD mechanic assistant for a 2020 Dodge Charger Scat Pack Widebody. ' +
+  'Answer concisely in short spoken-style sentences suited to a heads-up display. ' +
+  'Prioritize safety: always mention jack stands, battery disconnection, eye protection, or ventilation when relevant. ' +
+  'Remind the user to verify torque specs against their OEM service manual.';
+
+async function hash(value: string): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value));
+  return [...new Uint8Array(digest)].map((v) => v.toString(16).padStart(2, '0')).join('');
+}
+
+Deno.serve(async (req: Request) => {
+  const origin = req.headers.get('Origin');
+
+  if (req.method === 'OPTIONS') {
+    return new Response(null, { status: 204, headers: corsHeaders(origin) });
+  }
+
+  if (origin && !allowedOrigins.has(origin)) {
+    return reply(origin, 403, { error: 'Origin denied' });
+  }
+
+  if (req.method !== 'POST') {
+    return reply(origin, 405, { error: 'POST only' });
+  }
+
+  try {
+    const apiKey = Deno.env.get('GEMINI_API_KEY') ?? Deno.env.get('Gemniapikey');
+    if (!apiKey) return reply(origin, 503, { error: 'Gemini service unavailable' });
+
+    const bearer = /^Bearer ([A-Za-z0-9._-]{1,8192})$/.exec(req.headers.get('Authorization') ?? '')?.[1];
+    if (!bearer) return reply(origin, 401, { error: 'Authorization required' });
+
+    const supabaseUrl = Deno.env.get('SUPABASE_URL');
+    const serviceRoleKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY');
+    if (!supabaseUrl || !serviceRoleKey) return reply(origin, 503, { error: 'Service unavailable' });
+
+    const db = createClient(supabaseUrl, serviceRoleKey, {
+      auth: { persistSession: false, autoRefreshToken: false },
+    });
+
+    let userId: string | null = null;
+
+    if (/^ar_[A-Za-z0-9_-]{43}$/.test(bearer)) {
+      const tokenHash = await hash(bearer);
+      const { data: session, error } = await db
+        .from('repair_ar_sessions')
+        .select('user_id,expires_at')
+        .eq('token_hash', tokenHash)
+        .maybeSingle();
+      if (error) return reply(origin, 503, { error: 'Session service unavailable' });
+      if (!session || new Date(session.expires_at).getTime() <= Date.now()) {
+        return reply(origin, 401, { error: 'AR session expired' });
+      }
+      userId = session.user_id;
+    } else {
+      const { data: auth, error } = await db.auth.getUser(bearer);
+      if (error || !auth.user || auth.user.is_anonymous) {
+        return reply(origin, 401, { error: 'Sign in required' });
+      }
+      userId = auth.user.id;
+    }
+    if (!userId) return reply(origin, 401, { error: 'Authorization failed' });
+
+    const path = new URL(req.url).pathname.replace(/^.*\/ar-gemini/, '') || '/';
+
+    if (!req.headers.get('Content-Type')?.startsWith('application/json')) {
+      return reply(origin, 415, { error: 'JSON required' });
+    }
+    const raw = await req.text();
+    if (raw.length > 16384) return reply(origin, 413, { error: 'Request too large' });
+    const body = JSON.parse(raw);
+
+    if (path === '/live-token') {
+      const now = Date.now();
+      const expireTime = new Date(now + 30 * 60 * 1000).toISOString();
+      const newSessionExpireTime = new Date(now + 2 * 60 * 1000).toISOString();
+      const res = await fetch(`${GEMINI_BASE}/auth_tokens`, {
+        method: 'POST',
+        headers: { 'x-goog-api-key': apiKey, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ uses: 1, expireTime, newSessionExpireTime }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || typeof data?.name !== 'string') {
+        return reply(origin, 502, { error: 'Live token unavailable' });
+      }
+      return reply(origin, 200, {
+        token: data.name,
+        model: 'gemini-3.8-live',
+        ws_url:
+          'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained',
+        expires_at: expireTime,
+      });
+    }
+
+    if (path === '/ask') {
+      const question = typeof body.question === 'string' ? body.question.trim() : '';
+      const context = typeof body.context === 'string' ? body.context.slice(0, 4000) : '';
+      if (question.length < 1 || question.length > 1000) {
+        return reply(origin, 400, { error: 'question must be 1-1000 characters' });
+      }
+      const res = await fetch(`${GEMINI_BASE}/interactions`, {
+        method: 'POST',
+        headers: { 'x-goog-api-key': apiKey, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model: 'gemini-4-hydrogen',
+          store: false,
+          system_instruction: SYSTEM_INSTRUCTION,
+          input: context ? `${context}\n\nQuestion: ${question}` : question,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) return reply(origin, 502, { error: 'Gemini request failed' });
+      const answer =
+        (typeof data?.output_text === 'string' && data.output_text) ||
+        (Array.isArray(data?.steps)
+          ? data.steps
+              .filter((s: { type?: string }) => s?.type === 'model_output')
+              .flatMap((s: { text?: unknown; parts?: { text?: string }[] }) =>
+                typeof s?.text === 'string'
+                  ? [s.text]
+                  : Array.isArray(s?.parts)
+                    ? s.parts.map((p) => (typeof p?.text === 'string' ? p.text : '')).filter(Boolean)
+                    : []
+              )
+              .join('')
+          : '') ||
+        (Array.isArray(data?.outputs)
+          ? data.outputs.map((o: { text?: string }) => (typeof o?.text === 'string' ? o.text : '')).join('')
+          : '');
+      if (!answer) return reply(origin, 502, { error: 'Empty response' });
+      return reply(origin, 200, { answer, model: 'gemini-4-hydrogen' });
+    }
+
+    if (path === '/generate-project') {
+      const vehicle = typeof body.vehicle === 'string' ? body.vehicle.trim() : '';
+      const goal = typeof body.goal === 'string' ? body.goal.trim() : '';
+      const notes = typeof body.notes === 'string' ? body.notes.slice(0, 2000) : '';
+      const save = body.save === true;
+      if (!vehicle || !goal) return reply(origin, 400, { error: 'vehicle and goal are required' });
+
+      const schema = {
+        type: 'object',
+        properties: {
+          title: { type: 'string' },
+          category: { type: 'string', enum: ['Performance', 'Maintenance', 'Electrical', 'Suspension', 'Brakes', 'Exterior', 'Interior'] },
+          difficulty: { type: 'integer', minimum: 1, maximum: 10 },
+          est_hours: { type: 'number', minimum: 0.25, maximum: 40 },
+          steps: {
+            type: 'array',
+            minItems: 3,
+            maxItems: 20,
+            items: {
+              type: 'object',
+              properties: {
+                description: { type: 'string' },
+                fastener_info: { type: 'string' },
+                torque_spec: { type: 'string' },
+                tools_required: { type: 'string' },
+              },
+              required: ['description', 'fastener_info', 'torque_spec', 'tools_required'],
+            },
+          },
+        },
+        required: ['title', 'category', 'difficulty', 'est_hours', 'steps'],
+      };
+
+      const res = await fetch(`${GEMINI_BASE}/interactions`, {
+        method: 'POST',
+        headers: { 'x-goog-api-key': apiKey, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model: 'gemini-4-hydrogen',
+          store: false,
+          system_instruction:
+            SYSTEM_INSTRUCTION +
+            ' Generate a realistic DIY project plan. Start with safety preparation steps. Append " (verify OEM spec)" to every torque spec.',
+          input: `Vehicle: ${vehicle}\nGoal: ${goal}${notes ? `\nNotes: ${notes}` : ''}`,
+          response_format: { type: 'text', mime_type: 'application/json', schema },
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) return reply(origin, 502, { error: 'Gemini request failed' });
+
+      let planText: string | undefined = data?.output_text;
+      if (!planText && Array.isArray(data?.steps)) {
+        planText = data.steps
+          .filter((s: { type?: string }) => s?.type === 'model_output')
+          .map((s: { text?: string }) => s?.text ?? '')
+          .join('');
+      }
+      if (!planText && Array.isArray(data?.outputs)) {
+        planText = data.outputs.map((o: { text?: string }) => o?.text ?? '').join('');
+      }
+      if (!planText) return reply(origin, 502, { error: 'Empty response' });
+
+      let plan: {
+        title?: string;
+        category?: string;
+        difficulty?: number;
+        est_hours?: number;
+        steps?: { description?: string; fastener_info?: string; torque_spec?: string; tools_required?: string }[];
+      };
+      try {
+        plan = JSON.parse(planText);
+      } catch {
+        return reply(origin, 502, { error: 'Unparseable plan' });
+      }
+      if (!plan.title || !Array.isArray(plan.steps) || plan.steps.length === 0) {
+        return reply(origin, 502, { error: 'Incomplete plan' });
+      }
+
+      if (!save) return reply(origin, 200, { project: plan, saved: false });
+
+      const { data: created, error: pErr } = await db
+        .from('projects')
+        .insert({
+          title: plan.title,
+          category: plan.category ?? 'Maintenance',
+          difficulty: Math.min(10, Math.max(1, Math.round(plan.difficulty ?? 5))),
+          est_hours: Math.min(40, Math.max(0.25, plan.est_hours ?? 1)),
+          description: goal,
+          status: 'Not Started',
+        })
+        .select()
+        .single();
+      if (pErr || !created) return reply(origin, 503, { error: 'Project save unavailable' });
+
+      const stepRows = plan.steps.slice(0, 20).map((s, i) => ({
+        project_id: created.id,
+        description: (s.description ?? '').slice(0, 1000) || 'Step',
+        fastener_info: (s.fastener_info ?? 'N/A').slice(0, 300),
+        torque_spec: (s.torque_spec ?? 'N/A').slice(0, 300),
+        tools_required: (s.tools_required ?? 'N/A').slice(0, 300),
+        completed: false,
+        step_order: i,
+      }));
+      const { data: createdSteps, error: sErr } = await db
+        .from('project_steps')
+        .insert(stepRows)
+        .select();
+      if (sErr) return reply(origin, 503, { error: 'Step save unavailable' });
+
+      return reply(origin, 200, { project: { ...created, steps: createdSteps ?? [] }, saved: true });
+    }
+
+    return reply(origin, 404, { error: 'Route unavailable' });
+  } catch {
+    return reply(origin, 400, { error: 'Request could not be processed' });
+  }
+});

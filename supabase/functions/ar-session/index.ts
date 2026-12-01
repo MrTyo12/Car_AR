@@ -153,6 +153,52 @@ Deno.serve(async (req: Request) => {
       return reply(403, { error: 'Workspace access revoked' });
     }
 
+    const completeMatch = /^\/api\/steps\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/complete$/i.exec(path);
+    if (completeMatch && req.method === 'POST') {
+      if (!req.headers.get('Content-Type')?.startsWith('application/json')) {
+        return reply(415, { error: 'JSON required' });
+      }
+      const text = await req.text();
+      if (text.length > 256) return reply(413, { error: 'Request too large' });
+      let body: { completed?: unknown };
+      try { body = JSON.parse(text); } catch { return reply(400, { error: 'Invalid JSON' }); }
+      if (typeof body.completed !== 'boolean') {
+        return reply(400, { error: 'completed must be a boolean' });
+      }
+
+      const { data: step, error: stepErr } = await db
+        .from('project_steps')
+        .update({ completed: body.completed })
+        .eq('id', completeMatch[1])
+        .select('id,project_id,completed')
+        .maybeSingle();
+      if (stepErr) return reply(503, { error: 'Step update unavailable' });
+      if (!step) return reply(404, { error: 'Step not found' });
+
+      const { data: all, error: allErr } = await db
+        .from('project_steps')
+        .select('completed')
+        .eq('project_id', step.project_id);
+      if (allErr) return reply(503, { error: 'Project status unavailable' });
+
+      const rows = all ?? [];
+      const anyDone = rows.some((s: { completed: boolean }) => s.completed);
+      const allDone = rows.length > 0 && rows.every((s: { completed: boolean }) => s.completed);
+      const status = allDone ? 'Completed' : anyDone ? 'In Progress' : 'Not Started';
+
+      const { error: pErr } = await db
+        .from('projects')
+        .update({ status })
+        .eq('id', step.project_id);
+      if (pErr) return reply(503, { error: 'Project status unavailable' });
+
+      return reply(200, {
+        ok: true,
+        step: { id: step.id, project_id: step.project_id, completed: step.completed },
+        project_status: status,
+      });
+    }
+
     // Explicit read-only allowlist. Opaque AR tokens never authorize database writes.
     if (req.method !== 'GET') return reply(405, { error: 'Read only' });
 
