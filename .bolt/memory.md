@@ -23,16 +23,16 @@
 - Backend: Supabase (auth, persistent storage, Edge Functions).
 - Edge Function `ar-gemini` exposes `generate-project` and `ask` routes; invoked via `supabase.functions.invoke('ar-gemini/generate-project', ...)`.
 - Gemini API key read from Supabase secret `GEMINI_API_KEY`; a misspelled `Gemniapikey` secret is retained only as a fallback safety net.
-- CORS allowlist for `ar-gemini`: production `https://automotive-diy-proje-8ay4.bolt.host`, `http://localhost:5173`, and Bolt preview origins `*.webcontainer-api.io`, `*.bolt.new`, `*.bolt.host`.
-- Allowed headers: `authorization, apikey, content-type, x-client-info, x-supabase-api-version`.
-- Error handling contract: on Gemini HTTP non-2xx or missing key, log full response server-side and return sanitized `{ error: "..." }` with real HTTP status; never include the API key.
-- Client reads error JSON from failed invoke's `error.context` and displays the exact server message; generic fallback only when no message is present.
-- Automatic model fallback (added): `/ask` and `/generate-project` try models in order `['gemini-4-hydrogen', 'gemini-4-argon', 'gemini-3.5-flash-lite']`; on HTTP 503 or 429, wait 500 ms then try next model. Successful response includes `model` field identifying which model produced it.
-- Response parsing broadened to handle differing text shapes across fallback models (fixes "Empty response" when fallback model uses a different output format).
-- Rationale: `gemini-4-hydrogen` intermittently returns 503 under load; fallback chain prevents generation failures. Prior generic error messages hid root causes; explicit surfacing enables direct diagnosis.
+- CORS allowlist for `ar-gemini`: production `https://automotive-diy-proje-8ay4.bolt.host`, `http://localhost:5173`, and Bolt preview origins `*.webcontainer-api.io`, `*.bolt.new`, `*.bolt.host`. Allowed headers: `authorization, apikey, content-type, x-client-info, x-supabase-api-version`.
+- Error handling contract: on Gemini HTTP non-2xx or missing key, log full response server-side and return sanitized `{ error: "..." }` with real HTTP status; never include the API key. Client reads error from failed invoke's `error.context` and displays the exact server message.
+- Automatic model fallback: `/ask` and `/generate-project` try models in order `['gemini-4-hydrogen', 'gemini-4-carbon', 'gemini-3.5-flash-lite']`; on HTTP 503/429 (or retired-model responses), wait 500 ms then try next model. Successful responses include a `model` field.
+- Retired models removed from the chain: `gemini-4-argon` is retired for new users and blocked generation; replaced with `gemini-4-carbon`. Retired-model responses now fall through safely instead of failing.
+- Response parsing broadened to handle differing text shapes across fallback models (fixes "Empty response" errors).
+- Garage vehicle type introduced; Dashboard editor aligned to the same vehicle shape to keep type checks passing.
+- Rationale: hydrogen intermittently returns 503 under load and argon is retired; the fallback chain prevents generation failures. Explicit error surfacing enables direct diagnosis.
 
 ## Open questions & assumptions
 
-- End-to-end Gemini generation path verified: Hydrogen returned 503, `gemini-3.5-flash-lite` successfully generated the project plan.
+- Verified end-to-end: deployed function generates projects successfully via fallback without creating test records; type check and production build pass.
 - Assumes Supabase project + `ar-gemini` function are the only server-side components for AI generation.
-- `gemini-4-argon` not yet exercised in fallback; path is implemented but unverified.
+- `gemini-4-carbon` fallback path verified in production; hydrogen path unverified as the successful model in this run.
