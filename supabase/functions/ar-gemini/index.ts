@@ -32,7 +32,7 @@ const reply = (origin: string | null, status: number, value: unknown) =>
   new Response(JSON.stringify(value), { status, headers: corsHeaders(origin) });
 
 const GEMINI_BASE = 'https://generativelanguage.googleapis.com/v1beta';
-const INTERACTION_MODELS = ['gemini-4-hydrogen', 'gemini-4-argon', 'gemini-3.5-flash-lite'];
+const INTERACTION_MODELS = ['gemini-4-carbon', 'gemini-3.5-flash-lite'];
 
 type GeminiInteractionResult = {
   response: Response;
@@ -58,7 +58,10 @@ async function callInteraction(
       ? raw as Record<string, unknown>
       : {};
 
-    if (response.ok || (response.status !== 503 && response.status !== 429) || index === INTERACTION_MODELS.length - 1) {
+    const message = geminiErrorMessage(data).toLowerCase();
+    const modelUnavailable = response.status === 404 || message.includes('no longer available') || message.includes('model not found');
+    const shouldFallback = response.status === 503 || response.status === 429 || modelUnavailable;
+    if (response.ok || !shouldFallback || index === INTERACTION_MODELS.length - 1) {
       return { response, data, model };
     }
 

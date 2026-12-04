@@ -18,7 +18,7 @@ import {
 import { supabase } from '@/lib/supabase';
 import { useGarage } from '@/lib/garage';
 import type {
-  VehicleProfile,
+  Vehicle,
   MaintenanceLog,
   ActiveUpgrade,
   UpcomingService,
@@ -400,7 +400,7 @@ function EditVehicleModal({
 }: {
   open: boolean;
   onClose: () => void;
-  vehicle: VehicleProfile;
+  vehicle: Vehicle;
   onSaved: () => void;
 }) {
   const [form, setForm] = useState(vehicle);
@@ -432,7 +432,7 @@ function EditVehicleModal({
           </div>
           <div>
             <label className="label">Color</label>
-            <input className="input" value={form.color} onChange={(e) => setForm({ ...form, color: e.target.value })} />
+            <input className="input" value={form.color ?? ''} onChange={(e) => setForm({ ...form, color: e.target.value })} />
           </div>
           <div>
             <label className="label">Horsepower</label>
@@ -444,7 +444,7 @@ function EditVehicleModal({
           </div>
           <div className="col-span-2">
             <label className="label">VIN</label>
-            <input className="input font-mono" value={form.vin} onChange={(e) => setForm({ ...form, vin: e.target.value })} />
+            <input className="input font-mono" value={form.vin ?? ''} onChange={(e) => setForm({ ...form, vin: e.target.value })} />
           </div>
         </div>
         <div className="flex justify-end gap-3 pt-2">
